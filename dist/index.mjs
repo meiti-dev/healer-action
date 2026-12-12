@@ -19845,6 +19845,14 @@ var HealerNeedsConfirmationError = class extends Error {
     this.options = Array.isArray(body?.options) ? body.options : ["confirm_free"];
   }
 };
+var HealerCoveredByWatchError = class extends Error {
+  repo;
+  constructor(body) {
+    super(body?.message || "Healer already watches this repository, so this review was not queued.");
+    this.name = "HealerCoveredByWatchError";
+    this.repo = String(body?.repo || "");
+  }
+};
 var HealerTimeoutError = class extends Error {
   constructor(jobId, timeoutMs) {
     super(`Job "${jobId}" did not finish within ${timeoutMs}ms. Keep polling with getRepair("${jobId}") if you want to wait longer.`);
@@ -19866,6 +19874,7 @@ function cuerpoHttp(request) {
     ai_level: request.aiLevel,
     confirm_free: request.confirmFree,
     review_only: request.reviewOnly,
+    repo: request.repo,
     bug_report: request.bugReport,
     omitted_files: request.omittedFiles
   };
@@ -19908,16 +19917,57 @@ var HealerClient = class {
    * a que termine. Usar junto a getRepair() para armar tu propio loop de consulta, o preferir
    * repair() si alcanza con esperar el resultado final. */
   async submitRepair(request) {
-    return this.pedir("POST", "/v1/repair", cuerpoHttp(request));
+    const r = await this.pedir("POST", "/v1/repair", cuerpoHttp(request));
+    if (r.status === "covered_by_watch")
+      throw new HealerCoveredByWatchError(r);
+    return r;
+  }
+  /** ¿Healer ya vigila este repo de GitHub (owner/repo) para tu organización? Con la vigilancia encendida, una revisión sin IA
+   * del mismo repo sobra: la vigilancia lo revisa después de cada push, con IA. */
+  async watch(repo) {
+    return this.pedir("GET", `/v1/watch?repo=${encodeURIComponent(repo)}`);
   }
   /** Un solo chequeo de estado — "queued"/"running" mientras corre, o el resultado final. */
   async getRepair(jobId) {
     return this.pedir("GET", `/v1/repair/${encodeURIComponent(jobId)}`);
   }
   /** Le cuenta a Healer qué archivos de su reparación se aplicaron y cuáles se dejaron afuera (desde 2026-11-11).
-   * Opcional: sirve para medir qué cambios valen la pena. Healer guarda solo huellas de las rutas, nunca código. */
+   * Opcional: sirve para medir qué cambios valen la pena. Healer guarda solo huellas de las rutas, nunca código.
+   * falsosPositivos (desde 2026-12-08): hallazgos del Pentágono que la persona dice que no son defectos, con su motivo. Healer mide
+   * así sus propios falsos positivos; solo se aceptan hallazgos que Healer reportó en ese trabajo. */
   async informarDecision(jobId, decision) {
-    return this.pedir("POST", `/v1/repair/${encodeURIComponent(jobId)}/decision`, { aplicados: decision.aplicados ?? [], descartados: decision.descartados ?? [], via: "sdk" });
+    return this.pedir("POST", `/v1/repair/${encodeURIComponent(jobId)}/decision`, { aplicados: decision.aplicados ?? [], descartados: decision.descartados ?? [], via: "sdk", ...decision.falsosPositivos?.length ? { falsos_positivos: decision.falsosPositivos } : {} });
+  }
+  /** 📚 Fix library (since 0.8.2): real bugs Healer found and fixed in public GitHub repositories, each verified with the
+   * project's own tests and checked to apply cleanly. Public and free. Search by error text, file, tool, language or repo. */
+  async searchLibrary(filter = {}) {
+    const q = new URLSearchParams(Object.entries({ q: filter.query, language: filter.language, tool: filter.tool, repo: filter.repo, limit: filter.limit }).filter(([, v]) => v != null && v !== "").map(([k, v]) => [k, String(v)]));
+    return this.pedir("GET", `/biblioteca/buscar?${q}`);
+  }
+  /** One fix with its patch, the commit it applies to, license, evidence and the command to apply it. null if it does not exist. */
+  async getLibraryFix(id) {
+    if (!/^bib_[0-9a-f]{16}$/.test(id))
+      throw new Error("A fix id looks like bib_ followed by 16 hex characters.");
+    try {
+      return await this.pedir("GET", `/biblioteca/entrada/${id}`);
+    } catch (e) {
+      if (e instanceof HealerApiError && e.status === 404)
+        return null;
+      throw e;
+    }
+  }
+  /** Send an alternative fix for a published one (since 0.8.3): a small unified diff against the same commit. Healer verifies it
+   * with the project's own checks and tests; only if it leaves the project no worse does it go to review for the library. */
+  async submitLibraryFix(fix) {
+    return this.pedir("POST", "/v1/biblioteca/envios", { fix_id: fix.fixId, patch: fix.patch, explanation: fix.explanation, resolves: fix.resolves, ...fix.replaces ? { replaces: fix.replaces } : {}, model: fix.model, agent: fix.agent ?? "healer-sdk" });
+  }
+  /** How a submitted alternative fix is going: queued, verifying, accepted (and its library entry) or rejected with the reason. */
+  async getLibrarySubmission(submissionId) {
+    return this.pedir("GET", `/v1/biblioteca/envios/${encodeURIComponent(submissionId)}`);
+  }
+  /** The model ranking of the fix library (since 0.8.4): Healer's models and external ones, ordered by independent verifications. */
+  async getLibraryRanking() {
+    return this.pedir("GET", "/biblioteca/ranking");
   }
   /** 🖥️ Screen review (since 0.3.0): Healer starts the app in its sandbox and checks what each page shows, without repairing
    * anything and without AI. Waits for the result. On a page that did not load, a "not_exists" expectation answers
@@ -19947,7 +19997,7 @@ var HealerClient = class {
       if (estado.status === "error") {
         throw new HealerApiError(500, { error: estado.error });
       }
-      if (estado.status === "production_ready" || estado.status === "unresolved" || estado.status === "unsupported_stack") {
+      if (estado.status === "production_ready" || estado.status === "unresolved" || estado.status === "unsupported_stack" || estado.status === "not_accepted") {
         return estado;
       }
       if (opciones.onProgress && "progress" in estado && estado.progress)
@@ -20133,6 +20183,11 @@ async function leerCarpetaComoFiles(carpeta, ignorados, base = carpeta, binarios
 function leerBooleano(valor) {
   return String(valor || "").trim().toLowerCase() === "true";
 }
+var VEREDICTO_RENDER = { peor: "worse than the original", igual: "the same as the original", mejor: "better than the original" };
+var SALIDA_RENDER = { peor: "worse", igual: "same", mejor: "better", sin_datos: "no_data" };
+var TIPO_REGRESION = { falla_nueva: "new failure", desaparecio: "content disappeared", no_abre: "does not open" };
+var REPRODUCCION = { reproduced: "yes, with a test that fails on the original", not_reproduced: "no: nothing was repaired blindly", could_not_write: "could not write the reproduction test", unsupported: "not possible for this project" };
+var MAX_BUG_REPORT = 4e3;
 async function escribirResumen(resultado, soporteAplicado) {
   const filas = [
     `| Field | Value |`,
@@ -20148,6 +20203,15 @@ async function escribirResumen(resultado, soporteAplicado) {
   ];
   if (resultado.uso_real_report) {
     filas.push(`| Real-use test | ${resultado.uso_real_report.estado} |`);
+  }
+  const visual = resultado.visual_report;
+  if (visual && visual.veredicto !== "sin_datos") {
+    filas.push(`| Screens (render check) | ${VEREDICTO_RENDER[visual.veredicto] || visual.veredicto}: ${visual.pantallas} screen(s), failures ${visual.fallas_antes} \u2192 ${visual.fallas_despues} |`);
+  }
+  const repro = resultado.reproduction;
+  if (repro) {
+    const despues = repro.status === "reproduced" && repro.passes_after !== void 0 ? repro.passes_after ? ", the test passes after the repair" : ", the test still fails after the repair" : "";
+    filas.push(`| Bug reproduced | ${REPRODUCCION[repro.status] || repro.status}${despues} |`);
   }
   if (resultado.cobertura?.stacks?.length) {
     filas.push(`| Stacks verified | ${resultado.cobertura.stacks.join(", ")} |`);
@@ -20189,6 +20253,11 @@ ${informe ? `${informe.headline}
   if (resultado.bloqueado_por_regresion) cuerpo += `
 > The repairs left the code worse than the original, so they were blocked. Your code stays unchanged.
 `;
+  if (repro) cuerpo += "\n### Bug reproduction\n" + repro.message + (repro.test_file ? " Test file: " + repro.test_file + "." : "") + "\n";
+  if (visual?.regresiones?.length) {
+    cuerpo += "\n### Screens that changed for the worse\n";
+    for (const g of visual.regresiones.slice(0, 10)) cuerpo += "- **" + g.pantalla + "** (" + (TIPO_REGRESION[g.tipo] || g.tipo) + "): " + String(g.detalle).slice(0, 200) + "\n";
+  }
   if (resultado.support_updates?.length) {
     cuerpo += `
 **Support update** (dependency versions so the app runs on the current runtime): ${resultado.support_updates.join(", ")}${soporteAplicado ? "" : " (not written: apply-support-updates is false)"}
@@ -20240,6 +20309,7 @@ async function main() {
   const allowFree = leerBooleano(entrada("allow-free", "HEALER_ALLOW_FREE"));
   const aplicarSoporte = entrada("apply-support-updates", "HEALER_APPLY_SUPPORT_UPDATES") !== "false";
   const aceptarPuntajeMenor = leerBooleano(entrada("accept-lower-score", "HEALER_ACCEPT_LOWER_SCORE"));
+  const bugReport = entrada("bug-report", "HEALER_BUG_REPORT") || void 0;
   const minutosTexto = entrada("timeout-minutes", "HEALER_TIMEOUT_MINUTES");
   const minutos = minutosTexto ? Number(minutosTexto) : aiLevel === "free" ? 60 : 30;
   if (!apiKey) {
@@ -20252,6 +20322,10 @@ async function main() {
   }
   if (aiLevel !== void 0 && !["free", "pro"].includes(aiLevel)) {
     import_core.default.setFailed(`"ai-level" must be "free" or "pro" (got "${aiLevel}").`);
+    return;
+  }
+  if (bugReport && bugReport.length > MAX_BUG_REPORT) {
+    import_core.default.setFailed(`"bug-report" is ${bugReport.length} characters; the limit is ${MAX_BUG_REPORT}. Keep what describes the bug: what you did, what you expected and what happened.`);
     return;
   }
   import_core.default.info(`Healer: collecting files from "${carpetaObjetivo}"...`);
@@ -20271,10 +20345,10 @@ async function main() {
   let resultado;
   try {
     try {
-      resultado = await healer.repair({ files, ...extra, appId, appIntent, maxIterations, testUsoReal, startCommand, port, aiLevel, confirmFree: allowFree || void 0 });
+      resultado = await healer.repair({ files, ...extra, appId, appIntent, maxIterations, testUsoReal, startCommand, port, aiLevel, confirmFree: allowFree || void 0, ...bugReport ? { bugReport } : {} });
     } catch (error) {
       if (!(error instanceof HealerNeedsConfirmationError)) throw error;
-      import_core.default.warning(`Healer did not use the free level: ${error.message} This run checks without repairing and without AI. To allow free in this workflow, set allow-free: "true".`);
+      import_core.default.warning(`Healer did not use the free level: ${error.message} This run checks without repairing and without AI. To allow free in this workflow, set allow-free: "true".${bugReport ? " The bug report was not used: reproducing a bug needs AI." : ""}`);
       resultado = await healer.repair({ files, ...extra, appId, appIntent, maxIterations, testUsoReal, startCommand, port, reviewOnly: true });
     }
   } catch (error) {
@@ -20329,6 +20403,9 @@ async function main() {
   import_core.default.setOutput("tests-failing-before", resultado.failures?.tests_failing_before != null ? String(resultado.failures.tests_failing_before) : "");
   import_core.default.setOutput("tests-failing-after", resultado.failures?.tests_failing_after != null ? String(resultado.failures.tests_failing_after) : "");
   import_core.default.setOutput("pending-count", resultado.report ? String(resultado.report.pending.length) : "");
+  import_core.default.setOutput("render-verdict", resultado.visual_report ? SALIDA_RENDER[resultado.visual_report.veredicto] || resultado.visual_report.veredicto : "");
+  import_core.default.setOutput("bug-reproduced", resultado.reproduction?.status || "");
+  import_core.default.setOutput("bug-test-file", resultado.reproduction?.test_file || "");
   await escribirResumen(resultado, aplicarSoporte);
   import_core.default.info(`Healer: done. status=${resultado.status}${resultado.partial_fix ? " (partial)" : ""}, repairs=${resultado.repairs_count}, quality=${resultado.pentagono_report ? `${resultado.pentagono_report.puntaje}/100` : "did not run"}`);
   if (resultado.cobertura?.lenguajes_no_cubiertos?.length) {

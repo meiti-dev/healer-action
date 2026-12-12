@@ -64,6 +64,10 @@ inputs:
     description: 'If Healer had to raise dependency versions so the app runs on the current runtime (a support update), "true" (default) writes them with the repair. "false" writes only the bug repair.'
     required: false
     default: 'true'
+  bug-report:
+    description: 'A bug described in words, up to 4000 characters (what you did, what you expected, what happened). Healer first writes a test that reproduces it on your code and only then repairs; if it cannot reproduce it, nothing is repaired blindly. Useful with the body of an issue. Needs AI, so it is not used when the run falls back to checking only.'
+    required: false
+    default: ''
   base-url:
     description: 'Healer server URL. Change it only to point to your own instance.'
     required: false
@@ -96,6 +100,12 @@ outputs:
     description: 'Failing tests with what is delivered (empty if they could not be counted).'
   pending-count:
     description: 'Items left pending, each explained in the job summary with what it needs.'
+  render-verdict:
+    description: 'Render check of the app screens, repaired against the original: worse, same, better or no_data. Empty if it did not run.'
+  bug-reproduced:
+    description: 'Only with bug-report: reproduced, not_reproduced, could_not_write or unsupported. Empty otherwise.'
+  bug-test-file:
+    description: 'Only with bug-report: the reproduction test Healer wrote, if any.'
 
 # Action de Node empaquetada (dist/index.mjs, con el SDK adentro): no instala nada al correr.
 # Después de cambiar src/ o el SDK: npm run build, y commitear dist/.

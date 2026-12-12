@@ -73,6 +73,37 @@ Without `ai-level`, your organization rule in the Healer panel applies (pro unle
 
 `start-command` and `port` are needed only the first time for each `app-id`.
 
+## Reproduce a bug first
+
+Describe a bug in words and Healer writes a test that reproduces it on your code before repairing. If it
+cannot reproduce it, nothing is repaired blindly. Handy when an issue is labeled as a bug:
+
+```yaml
+on:
+  issues:
+    types: [labeled]
+jobs:
+  healer:
+    if: github.event.label.name == 'bug'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: meiti-dev/healer-action@v1
+        with:
+          api-key: ${{ secrets.HEALER_API_KEY }}
+          bug-report: ${{ github.event.issue.title }}. ${{ github.event.issue.body }}
+```
+
+The summary says whether the bug was reproduced and whether the test passes after the repair
+(`bug-reproduced`, `bug-test-file`). Up to 4000 characters. It needs AI, so it is not used when a run
+falls back to checking only.
+
+## Render check
+
+When Healer can start your app, it opens its screens with the original code and with the repair, and
+compares them. The summary shows the verdict and any screen that changed for the worse, and
+`render-verdict` is `worse`, `same`, `better` or `no_data`.
+
 ## What it does and does not do
 
 - Writes back **only the files Healer repaired** (`changed-files` output), and only if the checkout
@@ -106,6 +137,7 @@ Without `ai-level`, your organization rule in the Healer panel applies (pro unle
 | `timeout-minutes` | `60` free, `30` pro | How long to wait for the result. If it runs out, the job keeps going in Healer and its result stays in the panel. Give the workflow job more time than this. |
 | `fail-on` | `unresolved` | `never` to only report, without failing the step. |
 | `apply-support-updates` | `true` | If Healer had to raise dependency versions so the app runs on the current runtime (a support update), `true` writes them together with the repair. `false` writes only the bug repair. |
+| `bug-report` | — | A bug described in words (up to 4000 characters). Healer reproduces it with a test before repairing. See above. |
 | `base-url` | `https://healer-api.meiti.dev` | Change only to point to your own instance. |
 
 ## Outputs
@@ -125,6 +157,9 @@ Without `ai-level`, your organization rule in the Healer panel applies (pro unle
 | `tests-failing-before` | Failing tests in your original code (empty if they could not be counted). |
 | `tests-failing-after` | Failing tests with what is delivered (empty if they could not be counted). |
 | `pending-count` | Items left pending. The job summary explains each one and what it needs. |
+| `render-verdict` | Render check of the screens, repaired against the original: `worse`, `same`, `better` or `no_data`. Empty if it did not run. |
+| `bug-reproduced` | Only with `bug-report`: `reproduced`, `not_reproduced`, `could_not_write` or `unsupported`. |
+| `bug-test-file` | Only with `bug-report`: the reproduction test Healer wrote, if any. |
 
 ## Español
 
@@ -150,5 +185,9 @@ nunca va a proveedores gratis: solo corre en `pro`.
 
 Si Healer corrige algunas fallas y quedan otras, igual escribe lo reparado (`partial-fix: true`). Nada
 queda peor, y lo que queda ya fallaba en tu código original.
+
+Con `bug-report` describes un bug con palabras (por ejemplo el cuerpo de un issue) y Healer primero
+escribe un test que lo reproduce; si no lo reproduce, no repara a ciegas. Cuando Healer puede levantar
+tu app, compara sus pantallas antes y después: el veredicto sale en el resumen y en `render-verdict`.
 
 Documentación completa: [meiti.dev/healer](https://meiti.dev/healer).
