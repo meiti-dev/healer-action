@@ -20198,7 +20198,7 @@ async function escribirResumen(resultado, soporteAplicado) {
     // 🧭 [2026-09-30] "unsupported_stack" no trae reportes: se muestra que NO corrió, nunca un 0.
     `| Quality score | ${resultado.pentagono_report ? `${resultado.pentagono_report.puntaje}/100${resultado.pentagono_report.critico ? " \u26A0\uFE0F critical" : ""}` : "did not run"} |`,
     ...resultado.files_left_out?.length ? [`| Files left out of this run | ${resultado.files_left_out.length} (${resultado.files_left_out.slice(0, 5).map((o) => o.path).join(", ")}${resultado.files_left_out.length > 5 ? ", ..." : ""}) |`] : [],
-    `| Security vulnerabilities | ${resultado.audit_report ? resultado.audit_report.vulnerabilities_found : "did not run"} |`,
+    `| Security vulnerabilities | ${resultado.audit_report && !resultado.audit_report.not_checked ? resultado.audit_report.vulnerabilities_found : "did not run"} |`,
     `| Suggested improvements (non-blocking) | ${resultado.pending_improvements.length} |`
   ];
   if (resultado.uso_real_report) {
@@ -20352,7 +20352,10 @@ async function main() {
       resultado = await healer.repair({ files, ...extra, appId, appIntent, maxIterations, testUsoReal, startCommand, port, reviewOnly: true });
     }
   } catch (error) {
-    if (error instanceof HealerApiError) {
+    if (error instanceof HealerApiError && error.status === 429 && failOn === "never") {
+      import_core.default.setOutput("status", "rate_limited");
+      import_core.default.warning(`Healer did not check this commit: ${error.message} Run this workflow again later.`);
+    } else if (error instanceof HealerApiError) {
       import_core.default.setFailed(`Healer returned an error (HTTP ${error.status}): ${error.message}`);
     } else if (error instanceof HealerTimeoutError) {
       const texto = `Healer did not finish in ${minutos} minutes. The job keeps running and its result stays in the Healer panel. ${error.message}`;

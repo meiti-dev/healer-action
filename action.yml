@@ -53,7 +53,7 @@ inputs:
     required: false
     default: ''
   fail-on:
-    description: '"unresolved" (default) fails the step if Healer could not leave the code clean (also on a partial delivery) or the language is not supported (unsupported_stack). "never" never fails the step, to only report.'
+    description: '"unresolved" (default) fails the step if Healer could not leave the code clean (also on a partial delivery) or the language is not supported (unsupported_stack). "never" only reports: the step does not fail for the result, a timeout or the hourly job limit (status "rate_limited"). A missing or invalid API key still fails.'
     required: false
     default: 'unresolved'
   accept-lower-score:

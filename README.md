@@ -135,7 +135,7 @@ compares them. The summary shows the verdict and any screen that changed for the
 | `test-uso-real` | `false` | `true` to also run the real-use test. |
 | `start-command` / `port` | — | How your dev server starts, for the real-use test. |
 | `timeout-minutes` | `60` free, `30` pro | How long to wait for the result. If it runs out, the job keeps going in Healer and its result stays in the panel. Give the workflow job more time than this. |
-| `fail-on` | `unresolved` | `never` to only report, without failing the step. |
+| `fail-on` | `unresolved` | `never` to only report: the step does not fail for the result, a timeout or the hourly job limit (output `status` is `rate_limited`). A missing or invalid API key still fails. |
 | `apply-support-updates` | `true` | If Healer had to raise dependency versions so the app runs on the current runtime (a support update), `true` writes them together with the repair. `false` writes only the bug repair. |
 | `bug-report` | — | A bug described in words (up to 4000 characters). Healer reproduces it with a test before repairing. See above. |
 | `base-url` | `https://healer-api.meiti.dev` | Change only to point to your own instance. |
